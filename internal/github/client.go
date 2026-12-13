@@ -221,7 +221,6 @@ func (c *Client) DownloadAsset(owner, name string, asset Asset, destPath string,
 		return fmt.Errorf("cerrar archivo: %w", err)
 	}
 
-	fmt.Printf("Descargados %d bytes a %s\n", written, destPath)
 	return nil
 }
 

@@ -1,4 +1,4 @@
-package api
+package selfupdate
 
 import (
 	"os"
@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"ap-manager/internal/updater"
 )
 
 // TestShellQuote verifies that shellQuote produces single-quoted values that
@@ -99,7 +97,8 @@ func TestGenerateSelfUpdateScriptInvariants(t *testing.T) {
 	}
 
 	// Ordering: validation and backup must precede the kill; the backup
-	// removal must only happen after the liveness check passed.
+	// removal must only happen after the binary was replaced (in manual
+	// mode there is no restart liveness check: CLI tool).
 	order := []struct {
 		name  string
 		first string
@@ -107,7 +106,7 @@ func TestGenerateSelfUpdateScriptInvariants(t *testing.T) {
 	}{
 		{"validation before kill", "Validating downloaded binary", "Killing PID"},
 		{"backup before kill", "Backup created", "Killing PID"},
-		{"liveness before backup removal", "New ap-manager is running", `rm -f "${BINARY}.bak"`},
+		{"replacement before backup removal", "Binary replaced", `rm -f "${BINARY}.bak"`},
 	}
 	for _, o := range order {
 		i := strings.Index(script, o.first)
@@ -260,35 +259,6 @@ func TestDecideSelfUpdate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := decideSelfUpdate(tt.current, tt.latest); got != tt.want {
 				t.Errorf("decideSelfUpdate(%q, %q) = %v, want %v", tt.current, tt.latest, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestHandlerPlatformPropagation verifies that NewHandler takes the effective
-// platform from the pipeline (e.g. android for Termux) and falls back to the
-// runtime values when the pipeline carries no platform.
-func TestHandlerPlatformPropagation(t *testing.T) {
-	tests := []struct {
-		name     string
-		pipeline *updater.Pipeline
-		wantOS   string
-		wantSfx  string
-	}{
-		{"termux android", &updater.Pipeline{OS: "android", Arch: "arm64"}, "android", "android-arm64"},
-		{"linux", &updater.Pipeline{OS: "linux", Arch: "amd64"}, "linux", "linux-amd64"},
-		{"empty pipeline falls back to runtime", &updater.Pipeline{}, runtime.GOOS, buildPlatformSuffix(runtime.GOOS, runtime.GOARCH)},
-		{"nil pipeline falls back to runtime", nil, runtime.GOOS, buildPlatformSuffix(runtime.GOOS, runtime.GOARCH)},
-	}
-	for _, tt := range tests {
-		tt := tt
-		t.Run(tt.name, func(t *testing.T) {
-			h := NewHandler(nil, nil, tt.pipeline, nil, "dev")
-			if h.OS != tt.wantOS {
-				t.Errorf("OS = %q, want %q", h.OS, tt.wantOS)
-			}
-			if got := buildPlatformSuffix(h.OS, h.Arch); got != tt.wantSfx {
-				t.Errorf("buildPlatformSuffix(%q, %q) = %q, want %q", h.OS, h.Arch, got, tt.wantSfx)
 			}
 		})
 	}

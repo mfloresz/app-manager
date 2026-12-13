@@ -2,7 +2,6 @@ package events
 
 import (
 	"encoding/json"
-	"fmt"
 	"sync"
 )
 
@@ -16,7 +15,7 @@ const maxHistory = 500
 type Broker struct {
 	mu       sync.Mutex
 	channels map[string]map[chan string]struct{} // repoID -> set of channels
-	history  map[string][]SSEEvent              // repoID -> retained log events
+	history  map[string][]SSEEvent               // repoID -> retained log events
 }
 
 // NewBroker creates a new SSE broker.
@@ -92,18 +91,15 @@ func (b *Broker) Emit(evt SSEEvent) {
 	}
 }
 
-// EmitLog sends a log event and also prints it.
+// EmitLog sends a log event to subscribers. It never prints: stdout may be
+// reserved by a transport (e.g. MCP stdio), so rendering is the caller's job.
 func (b *Broker) EmitLog(repoID, msg string) {
-	evt := NewLog(repoID, msg)
-	fmt.Println(evt.Timestamp + " " + msg)
-	b.Emit(evt)
+	b.Emit(NewLog(repoID, msg))
 }
 
-// EmitError sends an error event and also prints to stderr.
+// EmitError sends an error event to subscribers (see EmitLog).
 func (b *Broker) EmitError(repoID, msg string) {
-	evt := NewError(repoID, msg)
-	fmt.Println("ERROR: " + msg)
-	b.Emit(evt)
+	b.Emit(NewError(repoID, msg))
 }
 
 // Snapshot returns a copy of the log events retained for a repoID.
@@ -115,44 +111,6 @@ func (b *Broker) Snapshot(repoID string) []SSEEvent {
 	out := make([]SSEEvent, len(h))
 	copy(out, h)
 	return out
-}
-
-// SnapshotAppOutput returns a copy of only the app_output events retained
-// for a repoID (the stdout/stderr of the running app). Manager/updater
-// log/error events are excluded: they belong to the global event registry,
-// not to the per-service console.
-func (b *Broker) SnapshotAppOutput(repoID string) []SSEEvent {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	out := make([]SSEEvent, 0)
-	for _, evt := range b.history[repoID] {
-		if evt.Type == EventAppOutput {
-			out = append(out, evt)
-		}
-	}
-	return out
-}
-
-// ClearManagerLogs discards the retained manager/updater log/error events
-// across every repo (the contents of the global event registry) while
-// preserving per-service app_output history used by the card consoles.
-func (b *Broker) ClearManagerLogs() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for id, h := range b.history {
-		kept := h[:0]
-		for _, evt := range h {
-			if evt.Type == EventAppOutput {
-				kept = append(kept, evt)
-			}
-		}
-		if len(kept) == 0 {
-			delete(b.history, id)
-		} else {
-			b.history[id] = kept
-		}
-	}
 }
 
 // Clear discards the log events retained for a repoID.

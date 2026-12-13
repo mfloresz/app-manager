@@ -10,7 +10,6 @@
 package process
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
-
-	"ap-manager/internal/events"
 )
 
 // Manager handles starting, stopping, and monitoring processes.
@@ -263,7 +259,14 @@ func (pm *Manager) Start(appName, repoID, appPath string, args ...string) (int, 
 		appPath = found
 	}
 
-	pid, err := StartProcess(appPath, args...)
+	// Capture stdout/stderr to the repo log file: with no long-lived
+	// server process, an in-memory pipe would die with this process.
+	logFile, err := pm.openLogFile(repoID)
+	if err != nil {
+		return 0, fmt.Errorf("error al abrir log de %s: %w", appName, err)
+	}
+	pid, _, err := startProcessWithOutput(appPath, logFile, logFile, args...)
+	logFile.Close() // child holds its own dup of the fd
 	if err != nil {
 		return 0, fmt.Errorf("error al iniciar %s: %w", appPath, err)
 	}
@@ -282,83 +285,35 @@ func (pm *Manager) Start(appName, repoID, appPath string, args ...string) (int, 
 	return pid, nil
 }
 
-// StartWithCapture starts an app and captures its stdout/stderr, emitting
-// each line as an EventAppOutput via the SSE broker. The PID record is saved
-// under the repo identity (repoID is also used for the broker events).
-// It looks for the binary in multiple locations.
-func (pm *Manager) StartWithCapture(appName, repoID, appPath string, broker *events.Broker, args ...string) (int, error) {
-	// Verify the binary exists
-	if _, err := os.Stat(appPath); err != nil {
-		found, err := FindAppBinary(appName)
-		if err != nil {
-			return 0, fmt.Errorf("binario '%s' no encontrado: %w", appName, err)
-		}
-		appPath = found
-	}
+// LogFile returns the path of the file capturing a repo app's stdout/stderr.
+func (pm *Manager) LogFile(repoID string) string {
+	return filepath.Join(pm.PidDir, SanitizeID(repoID)+".log")
+}
 
-	stdoutR, stdoutW := io.Pipe()
-	stderrR, stderrW := io.Pipe()
+func (pm *Manager) openLogFile(repoID string) (*os.File, error) {
+	return os.OpenFile(pm.LogFile(repoID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+}
 
-	pid, wait, err := startProcessWithOutput(appPath, stdoutW, stderrW, args...)
+// ReadLog returns the last maxLines lines of a repo app's captured output
+// (maxLines <= 0 means all lines). A missing log file yields an empty
+// string and no error: the app simply has not produced output yet.
+func (pm *Manager) ReadLog(repoID string, maxLines int) (string, error) {
+	data, err := os.ReadFile(pm.LogFile(repoID))
 	if err != nil {
-		stdoutW.Close()
-		stderrW.Close()
-		return 0, fmt.Errorf("error al iniciar %s: %w", appPath, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
 	}
-
-	// Record the executable identity captured right after start.
-	rec := pidRecord{PID: pid, ExecPath: processLaunchPath(appPath)}
-	if token, ok := captureStartIdentity(pid); ok {
-		rec.StartTime = token
+	text := strings.TrimRight(string(data), "\n")
+	if text == "" {
+		return "", nil
 	}
-	if err := pm.WritePid(repoID, rec); err != nil {
-		fmt.Fprintf(os.Stderr, "Advertencia: no se pudo guardar PID: %v\n", err)
+	lines := strings.Split(text, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
 	}
-
-	// Stream stdout lines to the broker
-	var streams sync.WaitGroup
-	streams.Add(2)
-	go func() {
-		defer stdoutW.Close()
-		defer streams.Done()
-		scanner := bufio.NewScanner(stdoutR)
-		for scanner.Scan() {
-			broker.Emit(events.NewAppOutput(repoID, scanner.Text(), false))
-		}
-	}()
-
-	// Stream stderr lines to the broker
-	go func() {
-		defer stderrW.Close()
-		defer streams.Done()
-		scanner := bufio.NewScanner(stderrR)
-		for scanner.Scan() {
-			broker.Emit(events.NewAppOutput(repoID, scanner.Text(), true))
-		}
-	}()
-
-	// When the process exits: reap it (cmd.Wait), close the io.Pipe writers
-	// so the output scanners see EOF and finish, then announce the service
-	// as stopped so the dashboard reacts to crashes without waiting for the
-	// status poll. Only emit if the PID record still belongs to this start
-	// (a Stop/restart has already announced its own state).
-	go func() {
-		wait()
-		stdoutW.Close()
-		stderrW.Close()
-		streams.Wait()
-		if cur, err := pm.ReadPid(repoID); err != nil ||
-			cur.PID != rec.PID || cur.StartTime != rec.StartTime {
-			return
-		}
-		if ProcessExists(rec.PID) {
-			return
-		}
-		pm.RemovePid(repoID)
-		broker.Emit(events.NewServiceStatus(repoID, "stopped"))
-	}()
-
-	return pid, nil
+	return strings.Join(lines, "\n"), nil
 }
 
 // FindAppBinary locates an app binary in the same directory as the

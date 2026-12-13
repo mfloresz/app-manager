@@ -1,56 +1,31 @@
-// AP Manager — Dashboard de actualización multi-repositorio
+// AP Manager — actualización multi-repositorio (CLI + MCP)
 //
 // Arquitectura:
-//   cmd/ap-manager/main.go         — Punto de entrada
-//   internal/api/handlers.go       — Handlers HTTP
-//   internal/dashboard/html.go     — Frontend SPA embebido
-//   internal/events/sse.go         — Broker de eventos SSE
-//   internal/events/types.go       — Tipos de eventos estructurados
-//   internal/github/client.go      — Cliente GitHub Releases API
-//   internal/process/manager.go    — Gestor de procesos multiplataforma
-//   internal/storage/state.go      — Persistencia de estado
-//   internal/updater/updater.go    — Pipeline de actualización
-//   platform/process_*.go          — Implementaciones por plataforma
+//
+//	cmd/ap-manager/main.go   — Punto de entrada (dispatch CLI/MCP)
+//	internal/app             — Core compartido (estado, pipeline, procesos)
+//	internal/cli             — Comandos de terminal
+//	internal/mcp             — Servidor MCP por stdio (JSON-RPC)
+//	internal/selfupdate      — Auto-actualización de ap-manager
+//	internal/github          — Cliente GitHub Releases API
+//	internal/process         — Gestor de procesos multiplataforma
+//	internal/storage         — Persistencia (repos.yaml)
+//	internal/updater         — Pipeline de actualización
+//	internal/events          — Bus de eventos en memoria
 package main
 
 import (
+	"flag"
 	"fmt"
-	"net/http"
 	"os"
-	"runtime"
-	"strings"
 
-	"ap-manager/internal/api"
-	"ap-manager/internal/dashboard"
-	"ap-manager/internal/events"
-	"ap-manager/internal/github"
-	"ap-manager/internal/process"
-	"ap-manager/internal/storage"
-	"ap-manager/internal/updater"
+	"ap-manager/internal/app"
+	"ap-manager/internal/cli"
+	"ap-manager/internal/mcp"
 )
 
 // Version se inyecta en build via ldflags: -X main.Version=$(VERSION)
 var Version = "dev"
-
-// handleCLI handles the non-server CLI flags (--version, --help) and reports
-// whether the process should exit instead of starting the HTTP server.
-func handleCLI() bool {
-	switch {
-	case len(os.Args) > 1 && os.Args[1] == "--version":
-		fmt.Println(Version)
-		return true
-	case len(os.Args) > 1 && os.Args[1] == "--help":
-		fmt.Println("Uso: ap-manager [--version|--help]")
-		fmt.Println()
-		fmt.Println("Sin argumentos inicia el dashboard (puerto PORT, por defecto :8080).")
-		fmt.Println()
-		fmt.Println("Opciones:")
-		fmt.Println("  --version   Muestra la versión instalada y sale")
-		fmt.Println("  --help      Muestra esta ayuda y sale")
-		return true
-	}
-	return false
-}
 
 func getEnvDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -60,106 +35,58 @@ func getEnvDefault(key, fallback string) string {
 }
 
 func main() {
-	// CLI flags (--version/--help) exit before any state or server setup.
-	if handleCLI() {
-		os.Exit(0)
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	// --version/--help exit before any state load (no side effects).
+	if len(args) > 0 {
+		switch args[0] {
+		case "--version", "version":
+			fmt.Println(Version)
+			return 0
+		case "--help", "help", "-h":
+			fmt.Print(cli.Usage)
+			return 0
+		}
 	}
 
-	reposFile := getEnvDefault("REPOS_FILE", "repos.json")
-	port := getEnvDefault("PORT", ":8080")
-
-	fmt.Println("=== AP Manager Dashboard ===")
-	fmt.Printf("Versión: %s\n", Version)
-	fmt.Printf("Plataforma: %s/%s\n", runtime.GOOS, runtime.GOARCH)
-	fmt.Printf("Puerto: %s\n", port)
-	fmt.Printf("Datos: %s\n", reposFile)
-
-	// ── Initialize state store ──
-	store, err := storage.NewStore(reposFile)
+	application, err := app.New(Version, getEnvDefault("REPOS_FILE", "repos.yaml"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error al cargar estado: %v\n", err)
-		os.Exit(1)
-	}
-	// Ensure file exists with current state
-	store.Save()
-
-	fmt.Printf("Repositorios: %d\n", len(store.List()))
-
-	// ── Initialize services ──
-	broker := events.NewBroker()
-	ghClient := github.NewClient()
-	procMan := process.NewManager(".") // PID files in CWD
-
-	// Detect platform
-	platOS := runtime.GOOS
-	platArch := runtime.GOARCH
-
-	// Detect Termux (Android)
-	termuxPrefix := os.Getenv("PREFIX")
-	if termuxPrefix != "" {
-		fmt.Printf("Termux detectado: %s\n", termuxPrefix)
-		platOS = "android"
+		return 1
 	}
 
-	pipeline := &updater.Pipeline{
-		Broker:  broker,
-		Store:   store,
-		ProcMan: procMan,
-		GitHub:  ghClient,
-		OS:      platOS,
-		Arch:    platArch,
-	}
-
-	// ── Add self repo if not present ──
-	selfID := strings.ToLower("mfloresz" + "/" + "app-manager")
-	if store.Find(selfID) == nil {
-		selfRepo := storage.Repository{
-			ID:             selfID,
-			Owner:          "mfloresz",
-			Name:           "app-manager",
-			AppName:        "ap-manager",
-			CurrentVersion: Version,
-			PlatformOS:     platOS,
-			PlatformArch:   platArch,
-			Installed:      true,
-			Status:         storage.StatusIdle,
+	// MCP mode: stdout is the protocol channel in stdio mode — nothing else
+	// may print there. With --http the server listens on the network instead.
+	if len(args) > 0 && args[0] == "mcp" {
+		fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+		fs.SetOutput(os.Stderr)
+		httpMode := fs.Bool("http", false, "servir por HTTP (Streamable HTTP) en vez de stdio")
+		addr := fs.String("addr", "127.0.0.1:8080", "dirección de escucha HTTP (host:puerto)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return 2
 		}
-		if err := store.Add(selfRepo); err != nil {
-			fmt.Fprintf(os.Stderr, "Error al añadir auto-repo: %v\n", err)
+		if fs.NArg() > 0 {
+			fmt.Fprintf(os.Stderr, "Error: mcp no acepta argumentos posicionales: %v\n", fs.Args())
+			return 2
+		}
+		server := &mcp.Server{App: application, Err: os.Stderr}
+		var err error
+		if *httpMode {
+			err = server.ServeHTTP(*addr, os.Getenv("AP_MANAGER_MCP_TOKEN"))
 		} else {
-			fmt.Printf("Auto-repo añadido: %s (%s)\n", selfID, Version)
+			err = server.Serve()
 		}
-	} else {
-		// Sync current version on every startup
-		store.Update(selfID, func(r *storage.Repository) {
-			r.CurrentVersion = Version
-			r.PlatformOS = platOS
-			r.PlatformArch = platArch
-		})
-	}
-	store.Save()
-
-	// ── Set up HTTP routes ──
-	mux := http.NewServeMux()
-
-	handler := api.NewHandler(store, broker, pipeline, procMan, Version)
-	handler.RegisterRoutes(mux)
-
-	// Dashboard SPA (catch-all)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error en servidor MCP: %v\n", err)
+			return 1
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(dashboard.HTML))
-	})
-
-	// ── Start server ──
-	fmt.Println("Servidor iniciado en http://localhost" + port)
-	if err := http.ListenAndServe(port, mux); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return 0
 	}
+
+	if application.SelfRepoAdded {
+		fmt.Fprintf(os.Stderr, "Auto-repo añadido: %s (%s)\n", app.SelfRepoID, Version)
+	}
+	return cli.New(application, os.Stdout, os.Stderr).Run(args)
 }

@@ -227,56 +227,10 @@ main() {
     # Setup auto-start (optional)
     echo ""
     info "¿Quieres configurar inicio automático?"
-    if [ "${OS}" = "android" ]; then
-        ask "Crear script de inicio en Termux? (${HOME}/.termux/boot/) [s/N]: "
-        resp=""
-        read_input resp || true
-        case "$resp" in
-            s|S|y|Y)
-                BOOT_DIR="${HOME}/.termux/boot"
-                mkdir -p "$BOOT_DIR"
-                cat > "${BOOT_DIR}/ap-manager" << 'EOF'
-#!/data/data/com.termux/files/usr/bin/sh
-termux-wake-lock
-ap-manager &
-EOF
-                chmod 755 "${BOOT_DIR}/ap-manager"
-                ok "Script de inicio creado en ${BOOT_DIR}/ap-manager"
-                info "  Asegúrate de tener instalado termux-boot."
-                info "  Ejecuta: pkg install termux-boot"
-                ;;
-        esac
-    elif command -v systemctl >/dev/null 2>&1; then
-        ask "Crear servicio systemd? [s/N]: "
-        resp=""
-        read_input resp || true
-        case "$resp" in
-            s|S|y|Y)
-                SERVICE_DIR="${HOME}/.config/systemd/user"
-                mkdir -p "$SERVICE_DIR"
-                cat > "${SERVICE_DIR}/ap-manager.service" << EOF
-[Unit]
-Description=AP Manager - Multi-repository dashboard
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=${DEST}/ap-manager
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-EOF
-                ok "Servicio systemd creado en ${SERVICE_DIR}/ap-manager.service"
-                info "  Para habilitar: systemctl --user enable ap-manager"
-                info "  Para iniciar:   systemctl --user start ap-manager"
-                ;;
-        esac
-    else
-        info "  No se detectó systemd. Puedes ejecutar ap-manager manualmente."
-        info "  Ejecuta: nohup ${DEST}/ap-manager > /dev/null 2>&1 &"
-    fi
+    # AP Manager is a CLI/MCP tool: there is no daemon/service to install.
+    # (Pre-CLI installs may have created an ap-manager.service unit that
+    # ran the old dashboard; it is no longer needed and can be removed.)
+    info "  AP Manager es una herramienta CLI/MCP: no requiere servicio en segundo plano."
 
     # Summary
     echo ""
@@ -288,10 +242,8 @@ EOF
     info "  Binario: ${DEST}/ap-manager"
     info ""
     info "  Para ejecutar:"
-    info "    ap-manager"
-    info ""
-    info "  Para acceder al dashboard:"
-    info "    http://localhost:8080"
+    info "    ap-manager --help"
+    info "    ap-manager list"
     echo ""
 }
 

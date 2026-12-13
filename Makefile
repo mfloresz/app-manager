@@ -45,14 +45,14 @@ compress: ## Comprime los binarios con UPX (máxima compresión)
 		exit 1; \
 	fi
 
-run: ## Ejecuta el binario compilado para linux/amd64
-	./bin/$(BIN)-linux-amd64-$(VERSION)
+run: ## Ejecuta el binario compilado para linux/amd64 (list)
+	./bin/$(BIN)-linux-amd64-$(VERSION) list
 
 clean: ## Limpia los binarios compilados
 	rm -f bin/$(BIN)-*
 
-dev: ## Ejecuta en modo desarrollo (go run)
-	go run ./cmd/ap-manager
+dev: ## Ejecuta en modo desarrollo (go run, list)
+	go run ./cmd/ap-manager list
 
 help: ## Muestra esta ayuda
 	@echo "Uso: make <target>"

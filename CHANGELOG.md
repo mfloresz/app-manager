@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### ⚠️ Breaking changes
+
+* Removed the web dashboard and HTTP server. AP Manager is now a CLI tool (`ap-manager <command>`) with an MCP server over stdio (`ap-manager mcp`). There is no `PORT` anymore, and running with no arguments prints help instead of starting a server. Existing systemd user services that ran the binary as a daemon should be removed.
+* The repos file is now `repos.yaml` (YAML, hand-editable) instead of `repos.json`. A legacy `repos.json` sitting next to the YAML file is migrated automatically on first load; `REPOS_FILE` still overrides the path, and `.json` paths keep working in JSON.
+
+### What's new
+
+* Full CLI: `list`, `add`, `remove`, `edit`, `check`, `update`, `install`, `start`, `stop`, `restart`, `status`, `show`, `log`, and `self check|update|info`.
+* MCP server (`ap-manager mcp`, stdio) exposing the same operations as tools for LLM clients, built on the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) with typed tool handlers.
+* MCP Streamable HTTP transport (`ap-manager mcp --http [--addr host:port]`) with Bearer token auth (`AP_MANAGER_MCP_TOKEN`, required for non-loopback binds), so a remote agent can manage apps on another machine over the LAN.
+* App stdout/stderr is now captured to a per-repo log file (`ap-manager log <id>`), which works across CLI invocations without a daemon.
+
+### Housekeeping
+
+* Removed `internal/api` (REST handlers) and `internal/dashboard` (embedded SPA); self-update logic moved to `internal/selfupdate`. Broker events are no longer printed to stdout, keeping the MCP stdio channel clean.
+
 ## [v0.5.0]
 
 ### What's new

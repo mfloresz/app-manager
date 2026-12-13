@@ -1,9 +1,10 @@
-package api
+// Package selfupdate performs ap-manager self-updates (version check and
+// scripted binary replacement) independently of any transport: the CLI and
+// the MCP server both drive it through Updater.
+package selfupdate
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"ap-manager/internal/events"
 	"ap-manager/internal/github"
 	"ap-manager/internal/storage"
 )
@@ -236,91 +238,118 @@ func decideSelfUpdate(current, latest string) updateDecision {
 	}
 }
 
-// handleSelfCheck checks GitHub for the latest version of ap-manager.
-func (h *Handler) handleSelfCheck(w http.ResponseWriter, r *http.Request) {
-	rel, err := h.Updater.GitHub.LatestRelease("mfloresz", "app-manager")
-	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"current": h.Version,
-			"error":   err.Error(),
-		})
-		return
-	}
-
-	decision := decideSelfUpdate(h.Version, rel.TagName)
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"current":     h.Version,
-		"latest":      rel.TagName,
-		"has_update":  decision == updateProceed,
-		"reason":      decision.reason(),
-		"release_url": fmt.Sprintf("https://github.com/mfloresz/app-manager/releases/tag/%s", rel.TagName),
-	})
+// Updater drives ap-manager self-updates. Broker may be nil (events are
+// then dropped); Store and GitHub are required.
+type Updater struct {
+	Store   *storage.Store
+	Broker  *events.Broker
+	GitHub  *github.Client
+	Version string
+	OS      string
+	Arch    string
 }
 
-// handleSelfUpdate generates and executes a self-update script for ap-manager.
-func (h *Handler) handleSelfUpdate(w http.ResponseWriter, r *http.Request) {
-	repo := h.Store.Find("mfloresz/app-manager")
+func (u *Updater) emitLog(repoID, msg string) {
+	if u.Broker != nil {
+		u.Broker.EmitLog(repoID, msg)
+	}
+}
+
+func (u *Updater) emitError(repoID, msg string) {
+	if u.Broker != nil {
+		u.Broker.EmitError(repoID, msg)
+	}
+}
+
+// CheckResult is the outcome of a self-update version check.
+type CheckResult struct {
+	Current    string `json:"current"`
+	Latest     string `json:"latest,omitempty"`
+	HasUpdate  bool   `json:"has_update"`
+	Reason     string `json:"reason"`
+	ReleaseURL string `json:"release_url,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// Check queries GitHub for the latest ap-manager release and applies the
+// version gate. On a GitHub error it returns the error plus a result with
+// Error set (Current/Reason still populated).
+func (u *Updater) Check() (CheckResult, error) {
+	rel, err := u.GitHub.LatestRelease("mfloresz", "app-manager")
+	if err != nil {
+		return CheckResult{Current: u.Version, Reason: updateUnknown.reason(), Error: err.Error()}, err
+	}
+
+	decision := decideSelfUpdate(u.Version, rel.TagName)
+	return CheckResult{
+		Current:    u.Version,
+		Latest:     rel.TagName,
+		HasUpdate:  decision == updateProceed,
+		Reason:     decision.reason(),
+		ReleaseURL: fmt.Sprintf("https://github.com/mfloresz/app-manager/releases/tag/%s", rel.TagName),
+	}, nil
+}
+
+// UpdateResult is the outcome of an Update call. Status is "self_updating"
+// when the helper script was launched, or "no_update" when the version gate
+// stopped the flow (Reason explains why).
+type UpdateResult struct {
+	Status     string `json:"status"`
+	Reason     string `json:"reason,omitempty"`
+	Current    string `json:"current,omitempty"`
+	Latest     string `json:"latest,omitempty"`
+	NewVersion string `json:"new_version,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Log        string `json:"log,omitempty"`
+	Script     string `json:"script,omitempty"`
+}
+
+// Update generates and launches the self-update helper script for
+// ap-manager. Operational failures return an error; a gated no-update is
+// reported as UpdateResult{Status: "no_update"} with a nil error.
+func (u *Updater) Update() (UpdateResult, error) {
+	repo := u.Store.Find("mfloresz/app-manager")
 	if repo == nil {
-		http.Error(w, "Auto-repo no encontrado", http.StatusNotFound)
-		return
+		return UpdateResult{}, fmt.Errorf("auto-repo no encontrado: mfloresz/app-manager (¿se borró de repos.yaml?)")
 	}
 
-	h.selfUpdate(w, r, repo)
-}
-
-// selfUpdate handles the actual self-update flow (called from handleSelfUpdate or handleUpdateRepo).
-func (h *Handler) selfUpdate(w http.ResponseWriter, r *http.Request, repo *storage.Repository) {
 	// 1. Fetch latest release info
-	rel, err := h.Updater.GitHub.LatestRelease("mfloresz", "app-manager")
+	rel, err := u.GitHub.LatestRelease("mfloresz", "app-manager")
 	if err != nil {
-		h.Broker.EmitError(repo.ID, "Error al consultar GitHub: "+err.Error())
-		http.Error(w, "Error al consultar GitHub: "+err.Error(), http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al consultar GitHub: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al consultar GitHub: %w", err)
 	}
 
 	// 1b. Conservative version gate: never replace unless the latest release
 	// is strictly newer (or current is a dev build and the release is real).
-	decision := decideSelfUpdate(h.Version, rel.TagName)
+	decision := decideSelfUpdate(u.Version, rel.TagName)
 	if decision != updateProceed {
-		h.Broker.EmitLog(repo.ID, fmt.Sprintf("ℹ️ Auto-actualización no iniciada: %s (actual %s, latest %s)", decision.reason(), h.Version, rel.TagName))
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":  "no_update",
-			"reason":  decision.reason(),
-			"current": h.Version,
-			"latest":  rel.TagName,
-		})
-		return
+		u.emitLog(repo.ID, fmt.Sprintf("ℹ️ Auto-actualización no iniciada: %s (actual %s, latest %s)", decision.reason(), u.Version, rel.TagName))
+		return UpdateResult{Status: "no_update", Reason: decision.reason(), Current: u.Version, Latest: rel.TagName}, nil
 	}
 
 	// 2. Build expected asset name: ap-manager-{suffix}-{tag}
-	suffix := buildPlatformSuffix(h.OS, h.Arch)
+	suffix := buildPlatformSuffix(u.OS, u.Arch)
 	assetName := fmt.Sprintf("ap-manager-%s-%s", suffix, rel.TagName)
 
 	// 3. Find matching asset
 	asset := github.FindAsset(rel.Assets, assetName)
 	if asset == nil {
 		msg := fmt.Sprintf("No se encontró asset para esta plataforma: %s", assetName)
-		h.Broker.EmitError(repo.ID, msg)
-		http.Error(w, msg, http.StatusNotFound)
-		return
+		u.emitError(repo.ID, msg)
+		return UpdateResult{}, fmt.Errorf("asset no encontrado para esta plataforma: %s", assetName)
 	}
 
 	// 4. Get current binary path and PID
 	binaryPath, err := os.Executable()
 	if err != nil {
-		h.Broker.EmitError(repo.ID, "Error al obtener ruta del binario: "+err.Error())
-		http.Error(w, "Error interno", http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al obtener ruta del binario: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al obtener ruta del binario: %w", err)
 	}
 	binaryPath, err = filepath.EvalSymlinks(binaryPath)
 	if err != nil {
-		h.Broker.EmitError(repo.ID, "Error al resolver symlink: "+err.Error())
-		http.Error(w, "Error interno", http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al resolver symlink: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al resolver symlink: %w", err)
 	}
 	pid := os.Getpid()
 
@@ -338,54 +367,48 @@ func (h *Handler) selfUpdate(w http.ResponseWriter, r *http.Request, repo *stora
 	// the interpreter the launcher will invoke (Termux: $PREFIX/bin/sh).
 	shellPath, err := resolveShell()
 	if err != nil {
-		h.Broker.EmitError(repo.ID, "Error al localizar shell POSIX: "+err.Error())
-		http.Error(w, "Error interno", http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al localizar shell POSIX: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al localizar shell POSIX: %w", err)
 	}
 	scriptContent, logPath := generateSelfUpdateScript(binaryPath, pid, asset.DownloadURL, rel.TagName, mode, serviceName, shellPath)
 
 	// 6. Write script to a unique temp file
 	scriptPath := uniqueTempPath("ap-manager-selfupdate-", ".sh")
 	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0755); err != nil {
-		h.Broker.EmitError(repo.ID, "Error al escribir script: "+err.Error())
-		http.Error(w, "Error interno", http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al escribir script: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al escribir script: %w", err)
 	}
 	unitName := systemdUnitName(scriptPath)
 
 	// 7. Update repo status
-	h.Store.Update(repo.ID, func(r *storage.Repository) {
+	u.Store.Update(repo.ID, func(r *storage.Repository) {
 		r.Status = storage.StatusChecking
 		r.Progress = 0
 	})
 
 	// 8. Launch the helper, mode-aware (fail closed under a supervisor).
-	if err := h.launchSelfUpdate(scriptPath, unitName, mode); err != nil {
+	if err := launchSelfUpdate(scriptPath, unitName, mode); err != nil {
 		os.Remove(scriptPath)
-		h.Broker.EmitError(repo.ID, "Error al lanzar la auto-actualización: "+err.Error())
-		http.Error(w, "Error al lanzar la auto-actualización: "+err.Error(), http.StatusInternalServerError)
-		return
+		u.emitError(repo.ID, "Error al lanzar la auto-actualización: "+err.Error())
+		return UpdateResult{}, fmt.Errorf("error al lanzar la auto-actualización: %w", err)
 	}
 
-	// 9. Send log message before the process potentially dies
+	// 9. Log before the process potentially dies
 	if mode == modeSystemdUser {
-		h.Broker.EmitLog(repo.ID, fmt.Sprintf("🔄 Auto-actualización a %s iniciada (modo systemd, unidad %s)", rel.TagName, unitName))
+		u.emitLog(repo.ID, fmt.Sprintf("🔄 Auto-actualización a %s iniciada (modo systemd, unidad %s)", rel.TagName, unitName))
 	} else {
-		h.Broker.EmitLog(repo.ID, fmt.Sprintf("🔄 Auto-actualización a %s iniciada (modo manual)", rel.TagName))
+		u.emitLog(repo.ID, fmt.Sprintf("🔄 Auto-actualización a %s iniciada (modo manual)", rel.TagName))
 	}
-	h.Broker.EmitLog(repo.ID, fmt.Sprintf("📋 Log: %s", logPath))
-	h.Broker.EmitLog(repo.ID, "⚠️ La conexión se cerrará durante la actualización. Refresca la página tras unos segundos.")
+	u.emitLog(repo.ID, fmt.Sprintf("📋 Log: %s", logPath))
+	u.emitLog(repo.ID, "⚠️ La ejecución actual se cerrará durante la actualización.")
 
-	// 10. Respond to client
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":      "self_updating",
-		"new_version": rel.TagName,
-		"mode":        string(mode),
-		"log":         logPath,
-		"script":      scriptPath,
-	})
+	return UpdateResult{
+		Status:     "self_updating",
+		NewVersion: rel.TagName,
+		Mode:       string(mode),
+		Log:        logPath,
+		Script:     scriptPath,
+	}, nil
 }
 
 // launchSelfUpdate executes the generated update script according to the
@@ -400,7 +423,7 @@ func (h *Handler) selfUpdate(w http.ResponseWriter, r *http.Request, repo *stora
 // operator having to symlink it. The same resolved path is also embedded as
 // the script's shebang (see generateSelfUpdateScript), so the file remains
 // self-identifying if executed by hand.
-func (h *Handler) launchSelfUpdate(scriptPath, unitName string, mode supervisorMode) error {
+func launchSelfUpdate(scriptPath, unitName string, mode supervisorMode) error {
 	if mode == modeSystemdUser {
 		cmd := exec.Command("systemd-run", systemdRunArgs(unitName, scriptPath)...)
 		out, err := cmd.CombinedOutput()
@@ -448,8 +471,9 @@ func uniqueTempPath(prefix, suffix string) string {
 // shellQuote; the script uses set -eu and fails fast on any failed
 // download/copy/move/chmod/start operation. In modeSystemdUser the script
 // coordinates lifecycle through the systemd user manager (stop/replace/start
-// the ap-manager service, MainPID liveness) instead of kill/nohup; in manual
-// mode it preserves the detached kill/nohup behavior.
+// the ap-manager service, MainPID liveness) instead of kill; in manual
+// mode it kills the current process and replaces the binary without
+// restarting it (CLI tool: the next invocation uses the new binary).
 //
 // shellPath is the absolute path to the POSIX shell used to run the script;
 // it is embedded verbatim as the shebang so the file is portable across
@@ -579,13 +603,8 @@ restore_backup() {
             fi
             ;;
         *)
-            nohup "$BINARY" > /dev/null 2>&1 &
-            RESTART_PID=$!
-            sleep 2
-            if ! is_alive "$RESTART_PID"; then
-                echo "[$(date)] ERROR: recovery failed: previous version did not stay running"
-                return 1
-            fi
+            # CLI tool: nothing to restart — the restored binary is used
+            # by the next invocation.
             ;;
     esac
     echo "[$(date)] Recovery OK: previous version restarted"
@@ -603,7 +622,7 @@ restore_on_exit() {
 
 trap restore_on_exit EXIT
 
-# Wait for the HTTP response to be sent before touching the current process
+# Wait briefly for the calling process to finish before touching it
 sleep 3
 
 # Download new version (fail on HTTP errors, follow redirects)
@@ -714,28 +733,7 @@ case "$MODE" in
         echo "[$(date)] Service $SERVICE restarted successfully"
         ;;
     *)
-        echo "[$(date)] Starting new version..."
-        nohup "$BINARY" > /dev/null 2>&1 &
-        NEW_PID=$!
-        echo "[$(date)] New ap-manager started with PID $NEW_PID"
-        LIVE=0
-        i=0
-        while [ "$i" -lt 10 ]; do
-            if is_alive "$NEW_PID"; then
-                LIVE=1
-                break
-            fi
-            sleep 1
-            i=$((i+1))
-        done
-        if [ "$LIVE" -ne 1 ]; then
-            echo "[$(date)] ERROR: new ap-manager (PID $NEW_PID) did not pass the liveness check"
-            if restore_backup; then
-                exit 0
-            fi
-            exit 1
-        fi
-        echo "[$(date)] New ap-manager is running (PID $NEW_PID)"
+        echo "[$(date)] Binary replaced. Run ap-manager to use the new version."
         ;;
 esac
 

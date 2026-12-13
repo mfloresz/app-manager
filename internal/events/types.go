@@ -33,7 +33,7 @@ type SSEEvent struct {
 	Percent int    `json:"percent,omitempty"`
 
 	// Status fields
-	Status     string `json:"status,omitempty"` // idle, checking, downloading, stopping, replacing, starting, verifying, completed, failed
+	Status     string `json:"status,omitempty"`      // idle, checking, downloading, stopping, replacing, starting, verifying, completed, failed
 	ServiceRun string `json:"service_run,omitempty"` // running, stopped
 
 	// App output fields

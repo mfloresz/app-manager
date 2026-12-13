@@ -2,18 +2,16 @@
 set -euo pipefail
 
 # ================================================================
-# Test script for AP Manager (multi-repo dashboard)
+# Integration test for the AP Manager CLI.
 #
-# Creates mock binaries and a mock GitHub API for each app,
-# then starts the dashboard so you can:
-#   - Add repos via the UI
-#   - Check versions
-#   - Update binaries per-repo
+# Creates mock binaries and a mock GitHub API for each app, then drives
+# the real binary through list/check/update against repos.yaml and
+# verifies the binaries were actually replaced. Exits non-zero on failure.
 # ================================================================
 
 TESTDIR="$(mktemp -d)"
 go_build_temp() { go build "$@"; }
-cleanup() { rm -rf "$TESTDIR"; kill "${UPDATER_PID:-}" "${MOCK_PID:-}" 2>/dev/null || true; }
+cleanup() { rm -rf "$TESTDIR"; kill "${MOCK_PID:-}" 2>/dev/null || true; }
 trap cleanup EXIT
 
 echo "=== Test Environment ==="
@@ -206,74 +204,69 @@ func main() {
 	http.ListenAndServe(":"+port, nil)
 }
 GOEOF
-go_build_temp -o "$TESTDIR/mock-api" "$TESTDIR/mock-api/main.go"
+go_build_temp -o "$TESTDIR/mock-api-bin" "$TESTDIR/mock-api/main.go"
 
 ASSET_YARA="yara-${PLATFORM}"
 ASSET_HTTPX="httpx-${PLATFORM}"
 
-"$TESTDIR/mock-api" "9999" "$ASSET_YARA" "$TESTDIR/yara-new" "$ASSET_HTTPX" "$TESTDIR/httpx-new" &
+"$TESTDIR/mock-api-bin" "9999" "$ASSET_YARA" "$TESTDIR/yara-new" "$ASSET_HTTPX" "$TESTDIR/httpx-new" &
 MOCK_PID=$!
 sleep 1
 echo "✓ Mock GitHub API running (PID $MOCK_PID)"
 
 # ---------------------------------------------------------------
-# Start AP Manager with override GITHUB_API prefix
+# Drive the AP Manager CLI against the mock API
 # ---------------------------------------------------------------
-export REPOS_FILE="$TESTDIR/repos.json"
-export PORT=":8080"
+export REPOS_FILE="$TESTDIR/repos.yaml"
 # Point the real binary's GitHub client at the local mock API
 # (http://localhost:9999/repos/{owner}/{name}/releases/latest).
 export GITHUB_API_PREFIX="http://localhost:9999"
 
-# Pre-populate repos.json with initial repos pointing to mock
-cat > "$TESTDIR/repos.json" <<JSON
-[
-  {
-    "id": "mfloresz/yara",
-    "owner": "mfloresz",
-    "name": "yara",
-    "app_name": "yara",
-    "current_version": ""
-  },
-  {
-    "id": "projectdiscovery/httpx",
-    "owner": "projectdiscovery",
-    "name": "httpx",
-    "app_name": "httpx",
-    "current_version": ""
-  }
-]
-JSON
+# Pre-populate repos.yaml with initial repos (hand-written YAML)
+cat > "$TESTDIR/repos.yaml" <<YAML
+repos:
+  - owner: mfloresz
+    name: yara
+    app_name: yara
+  - owner: projectdiscovery
+    name: httpx
+    app_name: httpx
+YAML
 
-# Copy to the working dir too
-cp "$TESTDIR/yara" "$TESTDIR/httpx" "$TESTDIR/"
-
+# Mock binaries were built straight into TESTDIR (same-dir lookup) and
+# are also put on PATH for the resolver.
+export PATH="$TESTDIR:$PATH"
 cd "$TESTDIR"
-"$TESTDIR/ap-manager" &
-UPDATER_PID=$!
-sleep 1
+
+fail() { echo "✗ FAIL: $1"; exit 1; }
+
+echo "--- ap-manager list ---"
+OUT="$("$TESTDIR/ap-manager" list)" || fail "list exited non-zero"
+echo "$OUT"
+grep -q "mfloresz/yara" <<<"$OUT" || fail "list missing mfloresz/yara"
+grep -q "projectdiscovery/httpx" <<<"$OUT" || fail "list missing projectdiscovery/httpx"
+
+echo "--- ap-manager check mfloresz/yara ---"
+OUT="$("$TESTDIR/ap-manager" check mfloresz/yara)" || fail "check yara exited non-zero"
+echo "$OUT"
+grep -q "v4.6.0" <<<"$OUT" || fail "check yara did not report v4.6.0"
+
+echo "--- ap-manager update mfloresz/yara ---"
+OUT="$("$TESTDIR/ap-manager" update mfloresz/yara)" || fail "update yara exited non-zero"
+echo "$OUT"
+VER="$("$TESTDIR/yara" --version)" || fail "yara --version failed"
+echo "yara now reports: $VER"
+grep -q "4.6.0" <<<"$VER" || fail "yara binary was not updated to 4.6.0"
+
+echo "--- ap-manager check + update projectdiscovery/httpx ---"
+OUT="$("$TESTDIR/ap-manager" check projectdiscovery/httpx)" || fail "check httpx exited non-zero"
+echo "$OUT"
+grep -q "v1.7.0" <<<"$OUT" || fail "check httpx did not report v1.7.0"
+OUT="$("$TESTDIR/ap-manager" update projectdiscovery/httpx)" || fail "update httpx exited non-zero"
+echo "$OUT"
+VER="$("$TESTDIR/httpx" --version)" || fail "httpx --version failed"
+echo "httpx now reports: $VER"
+grep -q "1.7.0" <<<"$VER" || fail "httpx binary was not updated to 1.7.0"
 
 echo ""
-echo "================================================"
-echo "  TODO LISTO — abre http://localhost:8080"
-echo "================================================"
-echo ""
-echo "Repos pre-cargados:"
-echo "  - mfloresz/yara       (bin: yara,       asset: $ASSET_YARA)"
-echo "  - projectdiscovery/httpx (bin: httpx,  asset: $ASSET_HTTPX)"
-echo ""
-echo "Mock API: http://localhost:9999"
-echo ""
-echo "Para probar:"
-echo "  1. Abre http://localhost:8080"
-echo "  2. Haz clic en 'Verificar' en cada repo"
-echo "  3. Luego 'Actualizar' para actualizar uno por uno"
-echo "  4. También puedes añadir más repos desde la UI"
-echo ""
-echo "Presiona Ctrl+C para detener todo"
-echo ""
-
-cd - >/dev/null
-
-# Wait — let user interact
-wait
+echo "✓ Integración CLI OK (list/check/update contra mock API)"
