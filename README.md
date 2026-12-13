@@ -114,6 +114,12 @@ Or download and run locally:
 chmod +x install.sh && ./install.sh
 ```
 
+Or install from a binary you already have (no download) — e.g. a cross-compiled build copied to the machine:
+
+```bash
+chmod +x install.sh && ./install.sh /path/to/ap-manager-<platform>-<version>
+```
+
 The script automatically:
 - Detects your platform (Linux amd64/arm64/armv7, macOS, Android/Termux)
 - Downloads the latest release from GitHub
@@ -293,6 +299,8 @@ Managed via `go.mod` and `go.sum`. Run `go mod tidy` to synchronize.
 | `ap-manager log <id> [--lines N] [--clear]` | Show/clear captured app output |
 | `ap-manager self check\|update\|info` | ap-manager's own version check / self-update / info |
 | `ap-manager mcp` | MCP server over stdio |
+| `ap-manager service install [--addr …]` | Register the MCP HTTP server as a background service (systemd user unit on Linux, Termux boot script on Android) |
+| `ap-manager service uninstall\|status` | Remove / inspect the registered service |
 
 Exit codes: `0` ok, `1` runtime error, `2` usage error.
 
@@ -327,6 +335,16 @@ Then point your agent at `http://<server-ip>:8080/mcp` with header `Authorizatio
 - Binding a non-loopback address without `AP_MANAGER_MCP_TOKEN` is refused (fail closed) — the tools include destructive operations.
 - `GET /healthz` returns `ok` for monitoring.
 - State (`repos.yaml`, binaries, processes) lives on the server machine; the agent only sends tool calls.
+
+To run it as a background service instead of a foreground process:
+
+```bash
+AP_MANAGER_MCP_TOKEN=<token> ap-manager service install --addr 0.0.0.0:8080
+ap-manager service status
+ap-manager service uninstall
+```
+
+On Linux this writes a systemd *user* unit (`~/.config/systemd/user/ap-manager.service`, mode `0600` since it embeds the token and the absolute `REPOS_FILE` path) and enables it (`systemctl --user enable --now`, `Restart=on-failure`); logs via `journalctl --user -u ap-manager -f`. On Termux with termux-services it creates a supervised runsv service (`$PREFIX/var/service/ap-manager/run`, logs to `~/ap-manager.log`) that runsvdir starts at boot and restarts on crash; without termux-services it falls back to a plain `~/.termux/boot/ap-manager` boot script (no supervision). Registration is always explicit — nothing is auto-registered at install time.
 
 ## Testing
 

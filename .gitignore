@@ -17,6 +17,7 @@ updater.new
 
 # State
 repos.json
+repos.yaml
 
 # Test output
 *.out

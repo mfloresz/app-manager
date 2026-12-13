@@ -94,8 +94,8 @@ func TestIsLoopbackAddr(t *testing.T) {
 		"bad":               false,
 	}
 	for addr, want := range cases {
-		if got := isLoopbackAddr(addr); got != want {
-			t.Errorf("isLoopbackAddr(%q)=%v want %v", addr, got, want)
+		if got := IsLoopbackAddr(addr); got != want {
+			t.Errorf("IsLoopbackAddr(%q)=%v want %v", addr, got, want)
 		}
 	}
 }

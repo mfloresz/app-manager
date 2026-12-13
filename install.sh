@@ -5,6 +5,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/mfloresz/app-manager/main/install.sh | sh
 #   # O descarga y ejecuta localmente:
 #   chmod +x install.sh && ./install.sh
+#   # O instala un binario que ya tienes (sin descargar nada):
+#   chmod +x install.sh && ./install.sh /ruta/ap-manager-android-armv7-dev
 #
 # Soporta: Linux (amd64, arm64, armv7) y Android/Termux (arm64, armv7)
 # Para Termux: ejecuta dentro del entorno Termux.
@@ -108,29 +110,14 @@ detect_platform() {
 # INSTALLATION
 # ═══════════════════════════════════════
 
-main() {
-    echo ""
-    info "╔══════════════════════════════════╗"
-    info "║     AP Manager - Installer       ║"
-    info "╚══════════════════════════════════╝"
-    echo ""
-
-    detect_platform
-    ok "Plataforma detectada: ${OS}/${ARCH} (${SUFFIX})"
-
-    # Check dependencies
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        err "Se requiere curl o wget para la descarga."
-    fi
-
-    # Determine installation directory
-    if [ "${OS}" = "android" ]; then
-        # Termux — use $PREFIX/bin
+# Determine installation directory (Termux: $PREFIX/bin; Linux: first
+# writable of ~/.local/bin, ~/bin, /usr/local/bin).
+determine_dest() {
+    if [ -n "$PREFIX" ] && [ -d "$PREFIX/bin" ]; then
         DEST="${PREFIX}/bin"
         mkdir -p "$DEST"
         ok "Directorio de instalación: $DEST (Termux)"
     else
-        # Linux — try several locations
         for dir in "${HOME}/.local/bin" "${HOME}/bin" "/usr/local/bin"; do
             mkdir -p "$dir" 2>/dev/null && DEST="$dir" && break
         done
@@ -139,6 +126,41 @@ main() {
         fi
         ok "Directorio de instalación: $DEST"
     fi
+}
+
+main() {
+    echo ""
+    info "╔══════════════════════════════════╗"
+    info "║     AP Manager - Installer       ║"
+    info "╚══════════════════════════════════╝"
+    echo ""
+
+    # Optional positional arg: path to a local binary to install instead
+    # of downloading the latest release (e.g. a cross-compiled build you
+    # already have on this machine).
+    LOCAL_BIN="${1:-}"
+
+    if [ -n "$LOCAL_BIN" ]; then
+        [ -f "$LOCAL_BIN" ] || err "No existe el binario local: $LOCAL_BIN"
+        determine_dest
+        info ""
+        info "Instalando binario local: $LOCAL_BIN"
+        chmod 755 "$LOCAL_BIN" 2>/dev/null || true
+        cp "$LOCAL_BIN" "${DEST}/ap-manager" || err "No se pudo copiar el binario a ${DEST}/ap-manager"
+        chmod 755 "${DEST}/ap-manager"
+        ok "Instalado en: ${DEST}/ap-manager"
+        TAG=$("$LOCAL_BIN" --version 2>/dev/null || echo "local")
+        SUFFIX="binario local"
+    else
+    detect_platform
+    ok "Plataforma detectada: ${OS}/${ARCH} (${SUFFIX})"
+
+    # Check dependencies
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        err "Se requiere curl o wget para la descarga."
+    fi
+
+    determine_dest
 
     # Fetch latest release info
     info ""
@@ -182,6 +204,7 @@ main() {
     chmod 755 "$TMP_FILE"
     mv "$TMP_FILE" "${DEST}/ap-manager"
     ok "Instalado en: ${DEST}/ap-manager"
+    fi
 
     # Verify — use --version (doesn't start the server)
     echo ""
@@ -244,6 +267,9 @@ main() {
     info "  Para ejecutar:"
     info "    ap-manager --help"
     info "    ap-manager list"
+    info ""
+    info "  Servicio MCP en segundo plano (opcional):"
+    info "    AP_MANAGER_MCP_TOKEN=<token> ap-manager service install --addr 0.0.0.0:8080"
     echo ""
 }
 

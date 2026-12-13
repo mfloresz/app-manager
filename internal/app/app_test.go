@@ -26,6 +26,17 @@ func TestNewAddsSelfRepo(t *testing.T) {
 	}
 }
 
+func TestNewPidDirNextToReposFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sub")
+	a, err := New("v1", filepath.Join(dir, "repos.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ProcMan.PidDir != dir {
+		t.Fatalf("PidDir = %q, want %q (next to repos.yaml, not CWD)", a.ProcMan.PidDir, dir)
+	}
+}
+
 func TestAddRepoDefaultsAndDuplicate(t *testing.T) {
 	a := newTestApp(t)
 

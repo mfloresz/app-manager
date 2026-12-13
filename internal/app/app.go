@@ -53,7 +53,14 @@ func New(version, reposFile string) (*App, error) {
 
 	broker := events.NewBroker()
 	ghClient := github.NewClient()
-	procMan := process.NewManager(".") // PID/log files in CWD
+	// PID/log files live next to the repos file, not in the process CWD:
+	// the CWD differs by launch method (CLI shell, systemd unit, runsv
+	// service dir), which would make managed apps appear stopped.
+	absReposFile, err := filepath.Abs(reposFile)
+	if err != nil {
+		absReposFile = reposFile
+	}
+	procMan := process.NewManager(filepath.Dir(absReposFile))
 
 	platOS, platArch := runtime.GOOS, runtime.GOARCH
 	if os.Getenv("PREFIX") != "" {

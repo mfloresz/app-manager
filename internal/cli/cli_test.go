@@ -86,6 +86,16 @@ func TestShowCommand(t *testing.T) {
 	}
 }
 
+func TestServiceUsageErrors(t *testing.T) {
+	c, _, _ := newTestCLI(t)
+	if code := c.Run([]string{"service"}); code != 2 {
+		t.Fatalf("service without subcommand: code=%d, want 2", code)
+	}
+	if code := c.Run([]string{"service", "bogus"}); code != 2 {
+		t.Fatalf("service bogus: code=%d, want 2", code)
+	}
+}
+
 func TestAddUsageError(t *testing.T) {
 	c, _, _ := newTestCLI(t)
 	if code := c.Run([]string{"add"}); code != 2 {

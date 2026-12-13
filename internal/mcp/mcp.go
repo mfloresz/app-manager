@@ -50,7 +50,7 @@ var schemaCache = mcp.NewSchemaCache()
 // non-loopback address without a token is refused (fail closed): the tools
 // include destructive operations (update, remove, self-update).
 func (s *Server) ServeHTTP(addr, token string) error {
-	if token == "" && !isLoopbackAddr(addr) {
+	if token == "" && !IsLoopbackAddr(addr) {
 		return fmt.Errorf("escuchar en %s requiere token: genera uno con `openssl rand -hex 32` y exporta AP_MANAGER_MCP_TOKEN", addr)
 	}
 	mux := http.NewServeMux()
@@ -87,10 +87,10 @@ func (s *Server) httpHandler(token string) http.Handler {
 	})
 }
 
-// isLoopbackAddr reports whether addr binds only to loopback (host part is
+// IsLoopbackAddr reports whether addr binds only to loopback (host part is
 // "localhost" or a loopback IP). An empty host (":8080") binds all
 // interfaces and is not loopback.
-func isLoopbackAddr(addr string) bool {
+func IsLoopbackAddr(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return false

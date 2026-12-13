@@ -12,6 +12,8 @@
 * Full CLI: `list`, `add`, `remove`, `edit`, `check`, `update`, `install`, `start`, `stop`, `restart`, `status`, `show`, `log`, and `self check|update|info`.
 * MCP server (`ap-manager mcp`, stdio) exposing the same operations as tools for LLM clients, built on the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) with typed tool handlers.
 * MCP Streamable HTTP transport (`ap-manager mcp --http [--addr host:port]`) with Bearer token auth (`AP_MANAGER_MCP_TOKEN`, required for non-loopback binds), so a remote agent can manage apps on another machine over the LAN.
+* `ap-manager service install|uninstall|status` registers the MCP HTTP server as a background service (systemd user unit on Linux; supervised runsv service via termux-services on Android, boot-script fallback), replacing the old install-time service registration.
+* `install.sh` accepts an optional local binary path (`./install.sh <binary>`) to install without downloading from GitHub releases.
 * App stdout/stderr is now captured to a per-repo log file (`ap-manager log <id>`), which works across CLI invocations without a daemon.
 
 ### Housekeeping

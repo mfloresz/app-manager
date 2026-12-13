@@ -9,12 +9,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 
 	"ap-manager/internal/app"
 	"ap-manager/internal/events"
 	"ap-manager/internal/selfupdate"
+	"ap-manager/internal/service"
 	"ap-manager/internal/storage"
 )
 
@@ -51,6 +54,9 @@ Comandos:
   self info                Versión, plataforma y binario actuales
   mcp                      Servidor MCP por stdio (para clientes LLM)
   mcp --http [--addr h:p]  Servidor MCP por HTTP (Streamable HTTP)
+  service install [--addr h:p]  Registra el servicio MCP HTTP (systemd/Termux)
+  service uninstall        Elimina el servicio registrado
+  service status           Estado del servicio registrado
   --version                Muestra la versión y sale
   --help                   Muestra esta ayuda y sale
 
@@ -164,6 +170,8 @@ func (c *CLI) Run(args []string) int {
 		return c.cmdLog(args[1:])
 	case "self":
 		return c.cmdSelf(args[1:])
+	case "service":
+		return c.cmdService(args[1:])
 	case "mcp":
 		// Unreachable through the binary (main dispatches it before
 		// loading the CLI), kept as a guard for direct Run callers.
@@ -614,6 +622,74 @@ func (c *CLI) cmdLog(args []string) int {
 		return 0
 	}
 	fmt.Fprintln(c.Stdout, out)
+	return 0
+}
+
+func (c *CLI) cmdService(args []string) int {
+	if len(args) == 0 {
+		return c.usageErr("service espera un subcomando: install, uninstall o status")
+	}
+	switch args[0] {
+	case "install":
+		return c.cmdServiceInstall(args[1:])
+	case "uninstall":
+		msg, err := service.Uninstall()
+		if err != nil {
+			return c.fail(err)
+		}
+		fmt.Fprintln(c.Stdout, "✅ "+msg)
+		return 0
+	case "status":
+		msg, err := service.Status()
+		if err != nil {
+			return c.fail(err)
+		}
+		fmt.Fprintln(c.Stdout, msg)
+		return 0
+	default:
+		return c.usageErr("service espera un subcomando: install, uninstall o status")
+	}
+}
+
+func (c *CLI) cmdServiceInstall(args []string) int {
+	fs := flag.NewFlagSet("service install", flag.ContinueOnError)
+	fs.SetOutput(c.Stderr)
+	fs.Usage = func() {}
+	addr := fs.String("addr", "127.0.0.1:8080", "dirección de escucha HTTP (host:puerto)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		return c.usageErr("service install no acepta argumentos posicionales")
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return c.fail(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	// Capture the repos file as an absolute path so the service (whose
+	// working directory differs) shares the same state file as the CLI.
+	reposFile := os.Getenv("REPOS_FILE")
+	if reposFile == "" {
+		reposFile = "repos.yaml"
+	}
+	if abs, err := filepath.Abs(reposFile); err == nil {
+		reposFile = abs
+	}
+
+	msg, err := service.Install(service.Options{
+		Addr:      *addr,
+		Token:     os.Getenv("AP_MANAGER_MCP_TOKEN"),
+		ReposFile: reposFile,
+		ExePath:   exePath,
+	})
+	if err != nil {
+		return c.fail(err)
+	}
+	fmt.Fprintln(c.Stdout, "✅ "+msg)
 	return 0
 }
 
