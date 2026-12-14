@@ -22,10 +22,11 @@ import (
 
 // Options carries everything needed to register the service.
 type Options struct {
-	Addr      string // HTTP listen address (host:port)
-	Token     string // Bearer token (may be empty for loopback)
-	ReposFile string // absolute path to repos.yaml
-	ExePath   string // absolute path to the ap-manager binary
+	Addr        string // HTTP listen address (host:port)
+	Token       string // Bearer token (may be empty for loopback)
+	GitHubToken string // GitHub token for private repos (optional)
+	ReposFile   string // absolute path to repos.yaml
+	ExePath     string // absolute path to the ap-manager binary
 }
 
 const unitName = "ap-manager.service"
@@ -163,7 +164,8 @@ func installTermuxRunsv(opts Options) (string, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "run"), []byte(runScriptContent(opts)), 0755); err != nil {
+	// 0700: the run script may embed the Bearer and GitHub tokens.
+	if err := os.WriteFile(filepath.Join(dir, "run"), []byte(runScriptContent(opts)), 0700); err != nil {
 		return "", err
 	}
 	// A legacy boot script would start a second, unsupervised instance
@@ -297,6 +299,9 @@ func runScriptContent(opts Options) string {
 	if opts.Token != "" {
 		fmt.Fprintf(&b, "export AP_MANAGER_MCP_TOKEN=%s\n", strconv.Quote(opts.Token))
 	}
+	if opts.GitHubToken != "" {
+		fmt.Fprintf(&b, "export GITHUB_TOKEN=%s\n", strconv.Quote(opts.GitHubToken))
+	}
 	if opts.ReposFile != "" {
 		fmt.Fprintf(&b, "export REPOS_FILE=%s\n", strconv.Quote(opts.ReposFile))
 	}
@@ -313,6 +318,9 @@ func unitContent(opts Options) string {
 	if opts.Token != "" {
 		fmt.Fprintf(&b, "Environment=AP_MANAGER_MCP_TOKEN=%s\n", quoteSystemd(opts.Token))
 	}
+	if opts.GitHubToken != "" {
+		fmt.Fprintf(&b, "Environment=GITHUB_TOKEN=%s\n", quoteSystemd(opts.GitHubToken))
+	}
 	if opts.ReposFile != "" {
 		fmt.Fprintf(&b, "Environment=REPOS_FILE=%s\n", quoteSystemd(opts.ReposFile))
 	}
@@ -326,6 +334,9 @@ func bootScriptContent(opts Options) string {
 	b.WriteString("#!/data/data/com.termux/files/usr/bin/sh\ntermux-wake-lock\n")
 	if opts.Token != "" {
 		fmt.Fprintf(&b, "export AP_MANAGER_MCP_TOKEN=%s\n", strconv.Quote(opts.Token))
+	}
+	if opts.GitHubToken != "" {
+		fmt.Fprintf(&b, "export GITHUB_TOKEN=%s\n", strconv.Quote(opts.GitHubToken))
 	}
 	if opts.ReposFile != "" {
 		fmt.Fprintf(&b, "export REPOS_FILE=%s\n", strconv.Quote(opts.ReposFile))

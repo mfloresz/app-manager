@@ -681,10 +681,11 @@ func (c *CLI) cmdServiceInstall(args []string) int {
 	}
 
 	msg, err := service.Install(service.Options{
-		Addr:      *addr,
-		Token:     os.Getenv("AP_MANAGER_MCP_TOKEN"),
-		ReposFile: reposFile,
-		ExePath:   exePath,
+		Addr:        *addr,
+		Token:       os.Getenv("AP_MANAGER_MCP_TOKEN"),
+		GitHubToken: os.Getenv("GITHUB_TOKEN"),
+		ReposFile:   reposFile,
+		ExePath:     exePath,
 	})
 	if err != nil {
 		return c.fail(err)
